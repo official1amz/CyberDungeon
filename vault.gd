@@ -70,7 +70,7 @@ const DARK = "090f20"
 const GOLD = "ffca67"
 const MINT = "60ffdb"
 const WHITE = "edfaff"
-enum Mode { WALK, PANEL, DONE }
+enum Mode { WALK, PANEL, DONE, PACK, USB }
 var mode = Mode.WALK
 var online := false
 var feedback := ""
@@ -90,6 +90,8 @@ func find_tile(symbol):
 func _ready():
 	if Engine.is_editor_hint():
 		return
+	deck.shuffle()
+	base_speed=player.speed
 	enter_room(0,0)
 
 func make_state():
@@ -111,7 +113,9 @@ func make_state():
 	for point in spots:
 		if not caches.is_empty() and point.distance_to(caches[0].pos)<105:
 			continue
-		caches.append({"pos":point,"open":false,"amount":randi_range(2,5)*5})
+		var id=deck[room_index*2+caches.size()]
+		var item={"id":id,"grade":rarity(randi_range(0,99)),"state":"Unverified" if id==5 else "Ready"}
+		caches.append({"item":item,"pos":point,"open":false,"amount":randi_range(2,5)*5})
 		if caches.size()==2:
 			break
 	return {"linked":false,"caches":caches,"tier":difficulty,"quiz":QUESTIONS[difficulty].pick_random(),"answers":answers}
@@ -156,8 +160,7 @@ func interact():
 	if cache:
 		cache.open=true
 		shards+=cache.amount
-		notice="+%d Data Shards    /    Cache collected" % cache.amount
-		notice_time=2.0
+		pickup(cache)
 	elif close_to("C") and not online:
 		mode=Mode.PANEL
 		feedback=""
@@ -193,7 +196,12 @@ func handle(key):
 	if key==KEY_R:
 		get_tree().reload_current_scene()
 		return
-	if mode==Mode.PANEL:
+	if mode in [Mode.PACK,Mode.USB]:
+		kit_input(key)
+	elif key==KEY_I and mode==Mode.WALK:
+		mode=Mode.PACK
+		kit_note=""
+	elif mode==Mode.PANEL:
 		if key==KEY_ESCAPE:
 			mode=Mode.WALK
 		elif key in [KEY_1,KEY_2,KEY_3]:
@@ -364,7 +372,10 @@ func hud():
 			msg="E    Inspect network console"
 		elif notice_time>0:
 			msg=notice
-	if mode!=Mode.WALK:
+	if mode in [Mode.PACK,Mode.USB]:
+		inventory()
+		msg="Up / Down    Select       E    Use       I    Close" if mode==Mode.PACK else "Choose 1 or 2    /    Esc to go back"
+	elif mode!=Mode.WALK:
 		box(0,28,480,288,"050918cc")
 		box(50,85,380,174,accent)
 		box(51,86,378,172,"111c31")
@@ -386,9 +397,166 @@ func hud():
 					if cache.open:
 						found+=1
 			text_at("%d / 6 supply chests recovered" % found,240,185)
+			text_at("Integrity   %d / 100    |    USB   %s" % [integrity,usb_status],240,203,GOLD)
 			text_at("R    /    PLAY AGAIN",240,224,GOLD,10)
 			msg="Run complete."
 	box(0,316,480,22,"121f31")
 	text_at(msg,169,331,WHITE,10)
 	text_at("LINK ONLINE" if online else "LINK OFFLINE",422,331,MINT if online else GOLD,10)
-	text_at("WASD  /  Arrows     Move                  E     Interact                  R     Restart",240,352,"afc2df")
+	text_at("WASD    Move          E    Interact          I    Inventory          R    Restart",240,352,"afc2df")
+
+# Phase 3. Each run contains two pieces of each equipment type and two USB scenarios.
+const GRADES = ["Common","Uncommon","Rare","Epic","Legendary"]
+const TINT = ["e0ebff","78ed9c","67bbff","ce92ff","ffb457"]
+const ITEMS = ["Patchblade","Sentinel Sword","Firewall Shield","Vault Shield","Recovery USB","Antivirus USB"]
+var deck = [0,1,2,3,4,5]
+var pack = []
+var cursor := 0
+var blade := -1
+var shield := -1
+var integrity := 100
+var usb_status="Pending"
+var usb_result := ""
+var kit_note := ""
+var base_speed := 92.0
+
+func rarity(roll):
+	for k in 5:
+		if roll < [50,75,90,98,100][k]:
+			return k
+	return 4
+
+func pickup(cache):
+	pack.append(cache.item)
+	cursor=pack.size()-1
+	kit_note="Chest opened   /   +%d Data Shards" % cache.amount
+	mode=Mode.PACK
+
+func activate():
+	if pack.is_empty():
+		return
+	var item=pack[cursor]
+	match item.id:
+		0,1:
+			blade=-1 if blade==cursor else cursor
+			player.speed=base_speed+(0 if blade<0 else 6+item.grade*3)
+			kit_note="Movement speed   /   %d" % player.speed
+		2,3:
+			shield=-1 if shield==cursor else cursor
+			kit_note="Shield removed" if shield<0 else "Shield equipped"
+		4:
+			if item.state!="Ready":
+				kit_note="Recovery already used."
+			elif integrity==100:
+				kit_note="Integrity full. Save this drive for later."
+			else:
+				integrity=min(100,integrity+30+5*item.grade)
+				item.state="Used"
+				kit_note="Restored from an approved recovery drive."
+		5:
+			if item.state=="Unverified":
+				mode=Mode.USB
+			else:
+				kit_note=usb_result
+
+func kit_input(key):
+	if mode==Mode.USB:
+		if key in [KEY_ESCAPE,KEY_I]:
+			mode=Mode.PACK
+		elif key in [KEY_1,KEY_2]:
+			if key==KEY_1:
+				pack[cursor].state="Reported"
+				usb_result="Reported safely. A label cannot prove origin."
+			else:
+				var loss=30 if shield<0 else 20-3*pack[shield].grade
+				integrity-=loss
+				pack[cursor].state="Isolated"
+				usb_result="Lost %d integrity. Report unknown devices." % loss
+			usb_status=pack[cursor].state
+			kit_note=usb_result
+			mode=Mode.PACK
+		return
+	if key in [KEY_ESCAPE,KEY_I]:
+		mode=Mode.WALK
+	elif key in [KEY_DOWN,KEY_S,KEY_UP,KEY_W] and pack.size()>0:
+		cursor=posmod(cursor+(1 if key in [KEY_DOWN,KEY_S] else -1),pack.size())
+		kit_note=""
+	elif key in [KEY_ENTER,KEY_E,KEY_SPACE]:
+		activate()
+
+func icon(id,x,y,c):
+	if id<2:
+		box(x-2,y-9,4,12,c)
+		box(x-1,y-11,2,13,WHITE)
+		box(x-5,y+2,10,2,GOLD)
+		box(x-1,y+4,2,5,"bc7747")
+		box(x-2,y+8,4,2,c)
+	elif id<4:
+		for i in 4:
+			box(x-8+i*2,y-8+i*4,16-i*4,6,c)
+		box(x-5,y-6,10,7,"263958")
+		box(x-2,y,4,5,"263958")
+		box(x-1,y-6,2,11,WHITE)
+	else:
+		box(x-4,y-10,8,6,WHITE)
+		for dx in [-3,1]:
+			box(x+dx,y-9,2,2,DARK)
+		box(x-6,y-4,12,13,c)
+		box(x-4,y-2,8,5,DARK)
+		box(x-2,y,4,1,MINT if id==4 else GOLD)
+
+func inventory():
+	box(0,28,480,288,"060b18dd")
+	box(20,44,440,256,"495d7a")
+	box(21,45,438,254,"101c30")
+	text_at("F I E L D   K I T",92,68,MINT,13)
+	text_at("INTEGRITY    %d / 100" % integrity,369,67,WHITE,10)
+	box(36,79,408,1,"384863")
+	for i in 6:
+		var y=89+i*28
+		box(35,y,187,25,"304663" if cursor==i and i<pack.size() else "17263c")
+		if i>=pack.size():
+			text_at("Empty slot",128,y+16,"8396ac")
+			continue
+		var entry=pack[i]
+		var c=TINT[entry.grade]
+		box(35,y,3,25,c)
+		icon(entry.id,53,y+12,c)
+		text_at(ITEMS[entry.id],114,y+16,WHITE,9)
+		text_at("ON" if i in [blade,shield] else GRADES[entry.grade],189,y+16,c,9)
+	box(232,89,212,165,"17263c")
+	if pack.is_empty():
+		text_at("Open a chest to collect gear.",338,174)
+	else:
+		var item=pack[cursor]
+		var c=TINT[item.grade]
+		glow(338,114,26,c)
+		icon(item.id,338,114,c)
+		text_at(ITEMS[item.id],338,145,WHITE,12)
+		text_at(GRADES[item.grade].to_upper(),338,160,c)
+		var description=[
+			["Movement   +%d" % (6+item.grade*3),"A patch fixes a software flaw."],
+			["Movement   +%d" % (6+item.grade*3),"Monitoring helps spot unusual activity."],
+			["Integrity loss reduced by %d" % (10+item.grade*3),"A firewall filters network traffic."],
+			["Integrity loss reduced by %d" % (10+item.grade*3),"Protection cannot verify a USB."],
+			["Approved backup   /   "+item.state,"Restore up to %d integrity." % (30+item.grade*5)],
+			["Unknown origin   /   "+item.state,"Rarity does not establish trust."]][item.id]
+		text_at(description[0],338,184)
+		text_at(description[1],338,201,"bed1ee")
+		var action="Unequip" if cursor in [blade,shield] else "Equip"
+		if item.id>=4:
+			action="Restore" if item.id==4 else "Inspect"
+		text_at("E    /    "+action,338,233,MINT,11)
+	text_at(kit_note,240,281,GOLD,10)
+	if mode==Mode.USB:
+		box(0,28,480,288,"040812ed")
+		box(64,83,352,176,GOLD)
+		box(65,84,350,174,"101c30")
+		icon(5,240,107,GOLD)
+		text_at("UNVERIFIED USB",240,136,GOLD,13)
+		text_at("The label says Antivirus. There is no record of its origin.",240,156)
+		text_at("How should you handle this device?",240,171)
+		for i in 2:
+			box(116,184+i*23,248,19,"2a405e")
+			text_at(["1    Leave disconnected and report","2    Connect to the archive"][i],240,197+i*23)
+		text_at("Esc    Decide later",240,245,"bed1ee")
