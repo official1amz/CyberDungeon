@@ -3,7 +3,7 @@ extends Node2D
 
 # Each character is a 24-pixel tile. Keep all rows 20 tiles wide.
 # # wall, S server, P pillar, C console, G gate, @ spawn
-const ROOM = [
+const ARCHIVE = [
 	"####################",
 	"#..................#",
 	"#.SS....P....SS.C..#",
@@ -16,6 +16,56 @@ const ROOM = [
 	"#...SS.....SS......#",
 	"#..................#",
 	"####################"]
+const ROOMS = [ARCHIVE, [
+	"####################",
+	"#..................#",
+	"#..P....SS...P..SS.#",
+	"#..P.........P.....#",
+	"#......P..C.....P..#",
+	"#......P........P..#",
+	"B..................G",
+	"#..SS.....PP.......#",
+	"#......P......SS...#",
+	"#..P...P...S.......#",
+	"#..................#",
+	"####################"], [
+	"####################",
+	"#..................#",
+	"#.SS...P....P...SS.#",
+	"#......P....P......#",
+	"#..P....SS......P..#",
+	"#..P............P..#",
+	"B..................G",
+	"#.....P......P.....#",
+	"#.SS..P..P...P..C..#",
+	"#........P.........#",
+	"#..................#",
+	"####################"]]
+const NAMES = ["ARCHIVE VAULT","RELAY HALL","CORE GATE"]
+const ACCENTS = ["60ffdb","c598ff","65cfff"]
+var room_index := 0
+var layout = ARCHIVE
+var states := []
+var walls: StaticBody2D
+var shards := 0
+var notice := ""
+var notice_time := 0.0
+var tier := 0
+var puzzle := []
+var options := []
+
+# The first answer in each record is correct. Shuffle its display position once per room.
+const QUESTIONS = [
+	[
+		["Only managed staff devices may reach the archive.", "Which connection should you restore?", "Managed staff network","Public guest Wi-Fi","Unverified device","Only the managed staff network meets the access rule."],
+		["Visitors need internet access only.", "Which network should visitors join?", "Isolated guest Wi-Fi","Staff file network","Admin network","Guest Wi-Fi keeps visitors separate from internal services."]
+	],[
+		["Sensors send readings to the collector only.", "Which rule gives them the least access they need?", "Allow sensor traffic to collector only","Allow all internal destinations","Block all sensor traffic","Keep the collector reachable without opening other services."],
+		["Visitors may print but must stay out of staff systems.", "Which setup meets both requirements?", "Guest access to print service only","Give guests staff network access","Disable printing for guests","Limit guest access to the required printing service."]
+	],[
+		["An archive is private. Only managed auditors may read it.", "Which rule checks identity, device and access level?", "Auditor AND managed device, read only","Auditor OR managed device, read only","Managed auditors, full access","Require both conditions and withhold write access."],
+		["Backups must continue while a faulty sensor is isolated.", "The backup server and sensor share a network. Choose a policy.", "Isolate sensor, retain backup route","Disconnect the entire network","Keep both devices connected as before","Contain the sensor while preserving the required backup path."]
+	]]
 const DARK = "090f20"
 const GOLD = "ffca67"
 const MINT = "60ffdb"
@@ -31,8 +81,8 @@ func center(i,j):
 	return Vector2(i*24+12,j*24+40)
 
 func find_tile(symbol):
-	for j in ROOM.size():
-		var i = ROOM[j].find(symbol)
+	for j in layout.size():
+		var i = layout[j].find(symbol)
 		if i>=0:
 			return center(i,j)
 	return Vector2.ZERO
@@ -40,18 +90,84 @@ func find_tile(symbol):
 func _ready():
 	if Engine.is_editor_hint():
 		return
-	player.position = find_tile("@")
-	var walls = StaticBody2D.new()
+	enter_room(0,0)
+
+func make_state():
+	var roll = randi_range(0,99)
+	var limits = [[70,95],[30,80],[10,40]][room_index]
+	var difficulty = 0 if roll<limits[0] else (1 if roll<limits[1] else 2)
+	var answers = [2,3,4]
+	answers.shuffle()
+	var spots = []
+	for j in range(2,10):
+		for i in range(2,18):
+			var point = center(i,j)
+			if layout[j][i]!="." or j==6 or point.distance_to(player.position)<55:
+				continue
+			if point.distance_to(find_tile("C"))>75:
+				spots.append(point)
+	spots.shuffle()
+	var caches = []
+	for point in spots:
+		if not caches.is_empty() and point.distance_to(caches[0].pos)<105:
+			continue
+		caches.append({"pos":point,"open":false,"amount":randi_range(2,5)*5})
+		if caches.size()==2:
+			break
+	return {"linked":false,"caches":caches,"tier":difficulty,"quiz":QUESTIONS[difficulty].pick_random(),"answers":answers}
+
+func enter_room(index, direction):
+	if walls:
+		remove_child(walls)
+		walls.queue_free()
+	room_index=index
+	layout=ROOMS[index]
+	player.position = find_tile("@") if direction==0 else center(2 if direction>0 else 17,6)
+	player.velocity=Vector2.ZERO
+	if states.size()<=index:
+		states.append(make_state())
+	var state=states[index]
+	online=state.linked
+	tier=state.tier
+	puzzle=state.quiz
+	options=state.answers
+	notice_time=0
+	walls = StaticBody2D.new()
 	add_child(walls)
 	var tile = RectangleShape2D.new()
 	tile.size = Vector2(24,24)
-	for j in ROOM.size():
-		for i in ROOM[j].length():
-			if ROOM[j][i] in "#PSCG":
+	for j in layout.size():
+		for i in layout[j].length():
+			if layout[j][i] in "#PSCGB":
 				var obstacle = CollisionShape2D.new()
 				obstacle.position = center(i,j)
 				obstacle.shape = tile
 				walls.add_child(obstacle)
+
+func nearby_cache():
+	if not states.is_empty():
+		for cache in states[room_index].caches:
+			if not cache.open and player.position.distance_to(cache.pos)<34:
+				return cache
+	return null
+
+func interact():
+	var cache = nearby_cache()
+	if cache:
+		cache.open=true
+		shards+=cache.amount
+		notice="+%d Data Shards    /    Cache collected" % cache.amount
+		notice_time=2.0
+	elif close_to("C") and not online:
+		mode=Mode.PANEL
+		feedback=""
+	elif close_to("G") and online:
+		if room_index==ROOMS.size()-1:
+			mode=Mode.DONE
+		else:
+			enter_room(room_index+1,1)
+	elif room_index>0 and close_to("B"):
+		enter_room(room_index-1,-1)
 
 func close_to(symbol):
 	return player.position.distance_to(find_tile(symbol)) < 38
@@ -60,6 +176,7 @@ func _physics_process(delta):
 	if Engine.is_editor_hint():
 		return
 	t += delta
+	notice_time-=delta
 	if mode==Mode.WALK:
 		var axis = Input.get_vector("ui_left","ui_right","ui_up","ui_down")
 		axis.x += int(Input.is_key_pressed(KEY_D))-int(Input.is_key_pressed(KEY_A))
@@ -77,19 +194,19 @@ func handle(key):
 		get_tree().reload_current_scene()
 		return
 	if mode==Mode.PANEL:
-		match key:
-			KEY_ESCAPE: mode=Mode.WALK
-			KEY_1:
+		if key==KEY_ESCAPE:
+			mode=Mode.WALK
+		elif key in [KEY_1,KEY_2,KEY_3]:
+			if options[key-KEY_1]==2:
 				online=true
+				states[room_index].linked=true
 				mode=Mode.WALK
-			KEY_2: feedback="Keep the guest network separate. Try again."
-			KEY_3: feedback="The device has no verified identity. Try again."
+				notice=puzzle[5]
+				notice_time=5
+			else:
+				feedback=puzzle[5]+" Try again."
 	elif key==KEY_E and mode==Mode.WALK:
-		if close_to("C") and not online:
-			mode=Mode.PANEL
-			feedback=""
-		elif close_to("G") and online:
-			mode=Mode.DONE
+		interact()
 	player.visible = mode==Mode.WALK
 
 func box(x,y,w,h,c):
@@ -129,7 +246,7 @@ func feature(c,x,y):
 				box(x+offset,y,2,18,"303956")
 			slab(x,y-5,24,16,"60698e","2c3456")
 			box(x+4,y-2,16,5,"434d74")
-			box(x+9,y+6,6,2,"bc92ff")
+			box(x+9,y+6,6,2,ACCENTS[room_index])
 		"S":
 			slab(x+1,y-4,22,28,"44587a","18243a")
 			for l in 3:
@@ -147,6 +264,10 @@ func feature(c,x,y):
 			if not online:
 				for i in 4:
 					box(x+8+i,y-10+2*sin(t*4)+i,8-i*2,1,GOLD)
+		"B":
+			box(x,y,24,24,DARK)
+			box(x+21,y,3,24,ACCENTS[room_index])
+			text_at("<<",x+10,y+16,ACCENTS[room_index],11)
 		"G":
 			box(x,y,24,24,DARK)
 			for i in 4:
@@ -156,8 +277,8 @@ func feature(c,x,y):
 
 func _draw():
 	box(0,0,480,360,DARK)
-	for j in ROOM.size():
-		for i in ROOM[j].length():
+	for j in layout.size():
+		for i in layout[j].length():
 			var x = i*24
 			var y = j*24+28
 			var n = (i*157+j*313+i*j*37)%17
@@ -174,55 +295,99 @@ func _draw():
 	for w in [7,3]:
 		var wire = DARK if w==7 else (MINT if online else "976346")
 		draw_polyline(PackedVector2Array([a,Vector2(b.x-24,a.y),Vector2(b.x-24,b.y),b]),Color(wire),w)
-	for j in ROOM.size():
-		for i in ROOM[j].length():
-			feature(ROOM[j][i],i*24,j*24+28)
+	for j in layout.size():
+		for i in layout[j].length():
+			feature(layout[j][i],i*24,j*24+28)
 	for x in [36,156,300,444]:
 		for y in [43,303]:
 			box(x-6,y-6,12,12,DARK)
 			box(x-4,y-5,8,9,"d85f34")
 			box(x-2,y-6,4,8,GOLD)
 			box(x-1,y-3,2,5,"fff3c1")
-			glow(x,y,42+3*sin(x+t*6),"ff9945")
+			glow(x,y,42+3*sin(x+t*6),"ff9945" if room_index==0 else ACCENTS[room_index])
 	for i in 28:
 		box(30+(i*91)%420,58+fposmod(i*41-t*6,220),1,1,"a7ebff80")
+	if not states.is_empty():
+		for cache in states[room_index].caches:
+			draw_cache(cache)
 	hud()
 
+func draw_cache(cache):
+	var x=cache.pos.x-10
+	var y=cache.pos.y-8
+	box(x-2,y+10,24,8,"09101ca0")
+	box(x,y+4,20,12,DARK)
+	box(x+1,y+6,18,8,"80402c")
+	box(x+2,y+12,16,2,"bc6735")
+	for offset in [2,16]:
+		box(x+offset,y+5,2,10,GOLD if not cache.open else "926a4b")
+	if cache.open:
+		box(x,y-5,20,10,DARK)
+		box(x+1,y-4,18,7,"794230")
+		box(x+3,y-2,14,5,"43243b")
+		box(x+1,y+4,18,3,"161524")
+	else:
+		glow(x+10,y+6,21,"ffaf32")
+		box(x,y-1,20,9,DARK)
+		box(x+1,y,18,6,"d67830")
+		box(x+2,y,16,2,"ffe195")
+		box(x+1,y+5,18,2,GOLD)
+		box(x+7,y+4,6,7,DARK)
+		box(x+8,y+5,4,5,GOLD)
+		box(x+9,y+6,2,3,DARK)
+		var sy=y-6+sin(4*t+x)*2
+		box(x+9,sy-2,1,5,WHITE)
+		box(x+7,sy,5,1,WHITE)
+
 func hud():
+	var accent=ACCENTS[room_index]
 	box(0,0,480,28,DARK)
 	box(0,316,480,44,DARK)
-	box(10,9,8,8,MINT)
+	box(10,9,8,8,accent)
 	box(12,11,4,4,DARK)
 	text_at("R E L A Y   K E E P",76,18,WHITE,12)
-	text_at("01    /    ARCHIVE VAULT",406,17,MINT,10)
-	var msg="Find the amber console in the upper right."
+	text_at("0%d    /    %s" % [room_index+1,NAMES[room_index]],240,17,accent,10)
+	text_at("%03d   SHARDS" % shards,420,17,GOLD,10)
+	var msg=["Find the amber console in the upper right.","Find the amber console near the centre.","Find the amber console in the lower right."][room_index]
 	if online:
 		msg="Follow the green cable to the east gate."
 	if is_instance_valid(player):
-		if close_to("G"):
-			msg="E    Enter the archive" if online else "Gate locked. Restore the link at the console."
+		if nearby_cache():
+			msg="E    Open supply chest"
+		elif close_to("G"):
+			msg="Gate locked. Restore the link at the console."
+			if online:
+				msg="E    Finish run" if room_index==2 else "E    Enter "+NAMES[room_index+1]
+		elif room_index>0 and close_to("B"):
+			msg="E    Return to "+NAMES[room_index-1]
 		elif close_to("C") and not online:
 			msg="E    Inspect network console"
+		elif notice_time>0:
+			msg=notice
 	if mode!=Mode.WALK:
 		box(0,28,480,288,"050918cc")
-		box(60,93,360,158,MINT)
-		box(61,94,358,156,"111c31")
+		box(50,85,380,174,accent)
+		box(51,86,378,172,"111c31")
 		if mode==Mode.PANEL:
-			text_at("ARCHIVE   /   LINK RECOVERY",240,116,MINT,12)
-			text_at("Only managed staff devices may reach the archive.",240,136)
-			text_at("Which connection should you restore?",240,149)
-			var choices=["1    Managed staff network","2    Public guest Wi-Fi","3    Unverified device"]
+			text_at("NETWORK ACCESS    /    "+["EASY","MEDIUM","HARD"][tier],240,108,accent,12)
+			text_at(puzzle[0],240,129)
+			text_at(puzzle[1],240,143)
 			for i in 3:
-				box(137,159+i*19,206,16,"223651")
-				text_at(choices[i],240,170+i*19)
-			text_at(feedback if feedback else "Select a link using 1, 2 or 3.",240,232,GOLD)
+				box(95,151+i*22,290,19,"223651")
+				text_at("%d     %s" % [i+1,puzzle[options[i]]],240,164+i*22)
+			text_at(feedback if feedback else "Choose a policy using 1, 2 or 3.",240,237,GOLD)
 			msg="Esc    Close console"
 		else:
-			text_at("ARCHIVE ONLINE",240,139,MINT,17)
-			text_at("Staff access restored. Guest devices remain isolated.",240,170)
-			text_at("Network segmentation helps limit access between groups.",240,186)
+			text_at("ARCHIVE SECURED",240,129,MINT,17)
+			text_at("3 / 3 links restored    •    %d Data Shards" % shards,240,162,WHITE,11)
+			var found=0
+			for state in states:
+				for cache in state.caches:
+					if cache.open:
+						found+=1
+			text_at("%d / 6 supply chests recovered" % found,240,185)
 			text_at("R    /    PLAY AGAIN",240,224,GOLD,10)
-			msg="Room complete."
+			msg="Run complete."
 	box(0,316,480,22,"121f31")
 	text_at(msg,169,331,WHITE,10)
 	text_at("LINK ONLINE" if online else "LINK OFFLINE",422,331,MINT if online else GOLD,10)
