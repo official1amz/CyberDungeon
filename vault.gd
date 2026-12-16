@@ -70,7 +70,7 @@ const DARK = "090f20"
 const GOLD = "ffca67"
 const MINT = "60ffdb"
 const WHITE = "edfaff"
-enum Mode { WALK, PANEL, DONE, PACK, USB }
+enum Mode { WALK, PANEL, DONE, PACK, USB, DOWN }
 var mode = Mode.WALK
 var online := false
 var feedback := ""
@@ -118,7 +118,7 @@ func make_state():
 		caches.append({"item":item,"pos":point,"open":false,"amount":randi_range(2,5)*5})
 		if caches.size()==2:
 			break
-	return {"linked":false,"caches":caches,"tier":difficulty,"quiz":QUESTIONS[difficulty].pick_random(),"answers":answers}
+	return {"enemy":{"pos":center(14,6),"hp":30},"linked":false,"caches":caches,"tier":difficulty,"quiz":QUESTIONS[difficulty].pick_random(),"answers":answers}
 
 func enter_room(index, direction):
 	if walls:
@@ -147,6 +147,7 @@ func enter_room(index, direction):
 				obstacle.position = center(i,j)
 				obstacle.shape = tile
 				walls.add_child(obstacle)
+	prepare_pursuit()
 
 func nearby_cache():
 	if not states.is_empty():
@@ -185,6 +186,7 @@ func _physics_process(delta):
 		axis.x += int(Input.is_key_pressed(KEY_D))-int(Input.is_key_pressed(KEY_A))
 		axis.y += int(Input.is_key_pressed(KEY_S))-int(Input.is_key_pressed(KEY_W))
 		player.advance(delta,axis)
+		pursue(delta)
 	queue_redraw()
 
 func _unhandled_key_input(event):
@@ -196,7 +198,14 @@ func handle(key):
 	if key==KEY_R:
 		get_tree().reload_current_scene()
 		return
-	if mode in [Mode.PACK,Mode.USB]:
+	if mode==Mode.DOWN:
+		if key==KEY_E:
+			integrity=100
+			player.position=center(2,6)
+			foe.pos=center(14,6)
+			hit_delay=1.5
+			mode=Mode.WALK
+	elif mode in [Mode.PACK,Mode.USB]:
 		kit_input(key)
 	elif key==KEY_I and mode==Mode.WALK:
 		mode=Mode.PACK
@@ -215,6 +224,10 @@ func handle(key):
 				feedback=puzzle[5]+" Try again."
 	elif key==KEY_E and mode==Mode.WALK:
 		interact()
+	if integrity<=0:
+		mode=Mode.DOWN
+	if mode!=Mode.WALK:
+		player.guarding=false
 	player.visible = mode==Mode.WALK
 
 func box(x,y,w,h,c):
@@ -318,6 +331,10 @@ func _draw():
 	if not states.is_empty():
 		for cache in states[room_index].caches:
 			draw_cache(cache)
+		if mode==Mode.WALK:
+			draw_process()
+			if hit_delay>1.02:
+				draw_rect(Rect2(2,30,476,284),Color("ff4a63"),false,3)
 	hud()
 
 func draw_cache(cache):
@@ -353,9 +370,12 @@ func hud():
 	box(0,316,480,44,DARK)
 	box(10,9,8,8,accent)
 	box(12,11,4,4,DARK)
-	text_at("R E L A Y   K E E P",76,18,WHITE,12)
+	text_at("CYBER DUNGEON",78,18,WHITE,12)
 	text_at("0%d    /    %s" % [room_index+1,NAMES[room_index]],240,17,accent,10)
-	text_at("%03d   SHARDS" % shards,420,17,GOLD,10)
+	text_at("%03d SHARDS" % shards,435,17,GOLD,9)
+	text_at("HP %d" % integrity,350,14,WHITE,9)
+	box(325,18,50,4,"462437")
+	box(325,18,integrity*0.5,4,MINT if integrity>35 else "ff5471")
 	var msg=["Find the amber console in the upper right.","Find the amber console near the centre.","Find the amber console in the lower right."][room_index]
 	if online:
 		msg="Follow the green cable to the east gate."
@@ -379,7 +399,12 @@ func hud():
 		box(0,28,480,288,"050918cc")
 		box(50,85,380,174,accent)
 		box(51,86,378,172,"111c31")
-		if mode==Mode.PANEL:
+		if mode==Mode.DOWN:
+			text_at("SYSTEM OFFLINE",240,148,GOLD,15)
+			text_at("E    Recover this room with your equipment",240,183)
+			text_at("R    Start a new run",240,207)
+			msg="System integrity depleted."
+		elif mode==Mode.PANEL:
 			text_at("NETWORK ACCESS    /    "+["EASY","MEDIUM","HARD"][tier],240,108,accent,12)
 			text_at(puzzle[0],240,129)
 			text_at(puzzle[1],240,143)
@@ -403,7 +428,7 @@ func hud():
 	box(0,316,480,22,"121f31")
 	text_at(msg,169,331,WHITE,10)
 	text_at("LINK ONLINE" if online else "LINK OFFLINE",422,331,MINT if online else GOLD,10)
-	text_at("WASD    Move          E    Interact          I    Inventory          R    Restart",240,352,"afc2df")
+	text_at("WASD  Move      Left click  Attack      Hold right  Block      E  Use      I  Kit      R  Restart",240,352,"afc2df")
 
 # Phase 3. Each run contains two pieces of each equipment type and two USB scenarios.
 const GRADES = ["Common","Uncommon","Rare","Epic","Legendary"]
@@ -439,11 +464,17 @@ func activate():
 	match item.id:
 		0,1:
 			blade=-1 if blade==cursor else cursor
+			player.sword_id=-1 if blade<0 else item.id
+			player.edge="c7d6ef" if blade<0 else TINT[item.grade]
+			player.queue_redraw()
 			player.speed=base_speed+(0 if blade<0 else 6+item.grade*3)
 			kit_note="Movement speed   /   %d" % player.speed
 		2,3:
 			shield=-1 if shield==cursor else cursor
-			kit_note="Shield removed" if shield<0 else "Shield equipped"
+			player.shield_id=-1 if shield<0 else item.id
+			player.rim= TINT[item.grade]
+			player.queue_redraw()
+			kit_note="Shield removed" if shield<0 else "Equipped    /    Hold right click to block towards the cursor"
 		4:
 			if item.state!="Ready":
 				kit_note="Recovery already used."
@@ -469,6 +500,7 @@ func kit_input(key):
 				usb_result="Reported safely. A label cannot prove origin."
 			else:
 				var loss=30 if shield<0 else 20-3*pack[shield].grade
+				loss=mini(loss,integrity)
 				integrity-=loss
 				pack[cursor].state="Isolated"
 				usb_result="Lost %d integrity. Report unknown devices." % loss
@@ -535,10 +567,10 @@ func inventory():
 		text_at(ITEMS[item.id],338,145,WHITE,12)
 		text_at(GRADES[item.grade].to_upper(),338,160,c)
 		var description=[
-			["Movement   +%d" % (6+item.grade*3),"A patch fixes a software flaw."],
-			["Movement   +%d" % (6+item.grade*3),"Monitoring helps spot unusual activity."],
-			["Integrity loss reduced by %d" % (10+item.grade*3),"A firewall filters network traffic."],
-			["Integrity loss reduced by %d" % (10+item.grade*3),"Protection cannot verify a USB."],
+			["Speed +%d    /    Damage %d" % [6+item.grade*3,15+item.grade*4],"A patch fixes a software flaw."],
+			["Speed +%d    /    Damage %d" % [6+item.grade*3,15+item.grade*4],"Monitoring helps spot unusual activity."],
+			["Passive defence   /   Hold right to block","A firewall filters network traffic."],
+			["Passive defence   /   Hold right to block","Protection cannot verify a USB."],
 			["Approved backup   /   "+item.state,"Restore up to %d integrity." % (30+item.grade*5)],
 			["Unknown origin   /   "+item.state,"Rarity does not establish trust."]][item.id]
 		text_at(description[0],338,184)
@@ -560,3 +592,158 @@ func inventory():
 			box(116,184+i*23,248,19,"2a405e")
 			text_at(["1    Leave disconnected and report","2    Connect to the archive"][i],240,197+i*23)
 		text_at("Esc    Decide later",240,245,"bed1ee")
+
+# Each room owns one corrupted process. Static tiles define both navigation and cover.
+var grid = AStarGrid2D.new()
+var foe = {}
+var hit_delay := 0.0
+var stagger := 0.0
+var burst := 0.0
+var swing_delay := 0.0
+
+func cell(point):
+	return Vector2i(floor(point.x/24),floor((point.y-28)/24))
+
+func prepare_pursuit():
+	grid.region=Rect2i(0,0,20,12)
+	grid.diagonal_mode=AStarGrid2D.DIAGONAL_MODE_NEVER
+	grid.update()
+	for j in layout.size():
+		for i in layout[j].length():
+			grid.set_point_solid(Vector2i(i,j),layout[j][i] in "#PSCGB")
+	foe=states[room_index].enemy
+	stagger=0
+	burst=0
+	hit_delay=1.0
+	swing_delay=0
+	player.swing=0
+	player.guarding=false
+	player.flash=0
+
+func clear_path(a,b,radius):
+	var count=ceili(a.distance_to(b)/2.0)
+	for i in range(count+1):
+		var sample=a.lerp(b,float(i)/maxi(count,1))
+		for corner in [Vector2.ONE,-Vector2.ONE,Vector2(1,-1),Vector2(-1,1)]:
+			if grid.is_point_solid(cell(sample+corner*radius)):
+				return false
+	return true
+
+func pursue(delta):
+	swing_delay=maxf(0,swing_delay-delta)
+	player.swing=maxf(0,player.swing-delta)
+	player.flash=maxf(0,player.flash-delta)
+	hit_delay-=delta
+	stagger-=delta
+	burst-=delta
+	if foe.hp<=0 or stagger>0:
+		return
+	var target=player.position
+	var gap=foe.pos.distance_to(target)
+	if gap<=16 and clear_path(foe.pos,target,0):
+		if hit_delay<=0:
+			if player.guarding and shield>=0 and (gap<1 or player.guard_dir.dot(foe.pos-target)>=gap*0.5):
+				hit_delay=1.0
+				player.flash=0.22
+				stagger=0.32
+				notice="Blocked"
+				notice_time=0.55
+				player.queue_redraw()
+				return
+			var damage=12 if shield<0 else 8-pack[shield].grade
+			integrity=maxi(0,integrity-damage)
+			hit_delay=1.25
+			if integrity==0:
+				mode=Mode.DOWN
+				player.guarding=false
+				player.visible=false
+		return
+	# Follow a clear straight line, or turn via safe tile centres around a corner.
+	if not clear_path(foe.pos,target,4):
+		var route=grid.get_id_path(cell(foe.pos),cell(target))
+		if route.size()<2:
+			return
+		target=center(route[1].x,route[1].y)
+		if not clear_path(foe.pos,target,4):
+			target=center(route[0].x,route[0].y)
+	foe.pos=foe.pos.move_toward(target,delta*(34+room_index*5))
+
+func _unhandled_input(event):
+	if Engine.is_editor_hint() or mode!=Mode.WALK:
+		return
+	if not event is InputEventMouse:
+		return
+	var point=get_global_transform_with_canvas().affine_inverse()*event.position
+	if event is InputEventMouseButton:
+		if event.button_index==MOUSE_BUTTON_RIGHT:
+			player.guarding=event.pressed and shield>=0
+			if event.pressed and shield<0:
+				notice="Equip a shield in your kit first"
+				notice_time=1.5
+			if player.guarding:
+				player.swing=0
+			player.queue_redraw()
+		elif event.button_index==MOUSE_BUTTON_LEFT and event.pressed:
+			strike(point)
+	if player.guarding:
+		player.guard_point=point
+		var aim_vector=point-player.position-Vector2(0,-10)
+		if aim_vector.length()>1:
+			player.guard_dir=aim_vector.normalized()
+			player.facing=player.guard_dir
+		player.queue_redraw()
+
+func _notification(what):
+	if what==NOTIFICATION_APPLICATION_FOCUS_OUT and not Engine.is_editor_hint() and is_instance_valid(player):
+		player.guarding=false
+
+func strike(point):
+	if mode!=Mode.WALK or swing_delay>0 or player.guarding:
+		return
+	var aim=point-(player.position+Vector2(0,-10))
+	if aim.length()<1:
+		aim=player.facing
+	player.aim=aim.normalized()
+	player.facing=player.aim
+	player.swing=0.22
+	swing_delay=0.36
+	player.queue_redraw()
+	var offset=foe.pos-player.position
+	if foe.hp<=0 or offset.length()>39 or not clear_path(player.position,foe.pos,0):
+		return
+	if offset.length()>10 and player.aim.dot(offset.normalized())<0.34:
+		return
+	var power=10 if blade<0 else 15+pack[blade].grade*4
+	foe.hp=maxi(0,foe.hp-power)
+	stagger=0.26
+	if foe.hp==0:
+		burst=0.38
+		notice="Corrupted process quarantined"
+		notice_time=2.0
+
+func draw_process():
+	var x=foe.pos.x
+	var y=foe.pos.y
+	if foe.hp<=0:
+		if burst>0:
+			for i in 10:
+				var d=Vector2.from_angle(i*TAU/10)*(0.4-burst)*55
+				box(x+d.x,y-9+d.y,2,2,MINT)
+		return
+	box(x-9,y-3,18,7,"090f2099")
+	y+=round(2*sin(t*6))
+	glow(x,y-9,23,"ff255d")
+	var red="ff486d" if stagger<=0 else WHITE
+	for side in [-1,1]:
+		box(x+side*9-1,y-16,3,6,red)
+		box(x+side*7-1,y-4,3,5,red)
+	box(x-9,y-15,18,13,DARK)
+	box(x-7,y-18,14,16,DARK)
+	box(x-6,y-16,12,12,"9e2254")
+	box(x-7,y-13,14,7,red)
+	box(x-6,y-12,12,5,"370f36")
+	box(x-5,y-11,3,2,"fff096")
+	box(x+2,y-11,3,2,"fff096")
+	box(x-3,y-5,6,2,red)
+	box(x-11,y-24,22,4,DARK)
+	box(x-10,y-23,round(20*foe.hp/30.0),2,red)
